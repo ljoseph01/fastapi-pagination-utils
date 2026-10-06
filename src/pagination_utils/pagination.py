@@ -5,10 +5,8 @@ from typing import Annotated, NamedTuple, Any
 
 from fastapi import HTTPException, Query, status
 from pydantic import BaseModel
-from sqlalchemy import Row, Select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import func, select
-from sqlmodel.sql.expression import SelectOfScalar
 
 from .schemas import PaginatedResults
 
@@ -36,6 +34,19 @@ def get_pagination_details(
     page: int,
     page_size: int
 ) -> PaginationDetails:
+    if page_size <= 0:
+        # 422 to match FastAPI's response when PaginationQuery rejects it.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Page size must be greater than 0, got {page_size}."
+        )
+
+    if page <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Page must be greater than 0, got {page}."
+        )
+
     num_pages = (total_items + page_size - 1) // page_size
     has_next = page < num_pages
     has_prev = page > 1
@@ -47,12 +58,6 @@ def get_pagination_details(
             has_next=False,
             has_prev=False,
             offset=0
-        )
-
-    if page <= 0:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Page must be greater than 0, got {page}."
         )
 
     if page > num_pages:
@@ -78,7 +83,9 @@ async def paginate_query[RowT: tuple[Any, ...], SerialisedT: BaseModel](
     num_items = (await session.execute(count_statement)).scalar_one()
     details = get_pagination_details(num_items, page, page_size)
 
-    if not bool(base_statement._order_by_clauses):
+    # Public-API ORDER BY check: clearing the ordering only leaves the
+    # statement unchanged if it had none to begin with.
+    if base_statement.compare(base_statement.order_by(None)):
         logger.warning(
             f"Pagination request for {base_statement=} has no ORDER BY clause in the query.  This works, but may yield inconsistent results. Stack trace: {traceback.format_stack()}"  # noqa: E501
         )

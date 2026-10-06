@@ -1,12 +1,20 @@
 [project]
 name = "fastapi-pagination-utils"
-version = "0.2.2"
-description = "Pagination utilities for fastapi and sqlmodel with postgresql based database."
+version = "0.3.0"
+description = "Pagination utilities for fastapi and async sqlalchemy with postgresql based database."
 readme = "README.md"
-requires-python = ">=3.13"
+requires-python = ">=3.12"
 dependencies = [
-    "fastapi>=0.116.1",
-    "sqlmodel>=0.0.24",
+    "fastapi>=0.116.2",
+    # 0.48 adds status.HTTP_422_UNPROCESSABLE_CONTENT.
+    "starlette>=0.48.0",
+    # Newer Pythons need newer releases: older ones lack wheels or don't import.
+    "pydantic>=2.0",
+    "pydantic>=2.8; python_version >= '3.13'",
+    "pydantic>=2.12; python_version >= '3.14'",
+    # <2.1: 2.1 changes Select's type parameters, which breaks paginate_query's typing.
+    "sqlalchemy[asyncio]>=2.0.19,<2.1",
+    "sqlalchemy[asyncio]>=2.0.31,<2.1; python_version >= '3.13'",
 ]
 
 [dependency-groups]
@@ -24,3 +32,10 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools]
 package-dir = {"" = "src"}
 packages = ["pagination_utils"]
+
+[tool.mypy]
+mypy_path = "$MYPY_CONFIG_FILE_DIR/src"
+explicit_package_bases = true
+files = ["src", "tests"]
+warn_unused_ignores = true
+check_untyped_defs = true

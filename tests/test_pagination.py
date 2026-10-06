@@ -1,28 +1,39 @@
+import json
+from collections.abc import MutableMapping
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from pagination_utils.pagination import (
+    PageIndexQuery,
+    PageSizeQuery,
     PaginationDetails,
     get_pagination_details,
     paginate_query,
 )
+from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.pool import StaticPool
-from sqlmodel import Field, SQLModel, select, col
 
 
-class User(SQLModel, table=True):
+class Base(DeclarativeBase):
+    pass
+
+
+class User(Base):
     __tablename__ = "test_users"
 
-    id: int | None = Field(default=None, primary_key=True)
-    name: str
-    age: int
-    email: str
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    age: Mapped[int]
+    email: Mapped[str]
 
 
-class UserPublic(SQLModel):
+class UserPublic(BaseModel):
     id: int
     name: str
     age: int
@@ -30,7 +41,6 @@ class UserPublic(SQLModel):
 
     @classmethod
     def from_user(cls, user: User) -> "UserPublic":
-        assert user.id is not None
         return cls(
             id=user.id,
             name=user.name,
@@ -70,7 +80,7 @@ async def async_session():
 
     # Create tables
     async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)
+        await conn.run_sync(Base.metadata.create_all)
 
     # Create session
     session = AsyncSession(engine)
@@ -181,6 +191,25 @@ class TestGetPaginationDetails:
 
         assert exc_info.value.status_code == 404
 
+    def test_page_zero_with_empty_results_error(self):
+        """Test page 0 reports the page bound, not 'not found', with 0 items"""
+        with pytest.raises(HTTPException) as exc_info:
+            get_pagination_details(total_items=0, page=0, page_size=3)
+
+        assert exc_info.value.status_code == 404
+        assert "Page must be greater than 0, got 0." in str(exc_info.value.detail)
+
+    @pytest.mark.parametrize("page_size", [0, -1])
+    def test_non_positive_page_size_error(self, page_size):
+        """Test HTTPException when page size is not positive"""
+        with pytest.raises(HTTPException) as exc_info:
+            get_pagination_details(total_items=10, page=1, page_size=page_size)
+
+        assert exc_info.value.status_code == 422
+        assert f"Page size must be greater than 0, got {page_size}." in str(
+            exc_info.value.detail
+        )
+
 
 class TestPaginateQuery:
     """Test cases for paginate_query function"""
@@ -277,7 +306,7 @@ class TestPaginateQuery:
     @pytest.mark.asyncio
     async def test_pagination_with_custom_order_by(self, populated_db):
         """Test pagination with custom ordering"""
-        base_statement = select(User).order_by(col(User.age).desc())
+        base_statement = select(User).order_by(User.age.desc())
 
         result = await paginate_query(
             base_statement=base_statement,
@@ -310,6 +339,38 @@ class TestPaginateQuery:
         # Check that warning was logged
         assert "has no ORDER BY" in caplog.text
         assert result.total_items == 10
+
+    @pytest.mark.asyncio
+    async def test_pagination_cleared_order_by_warning(self, populated_db, caplog):
+        """Test warning when order_by has been cleared with order_by(None)"""
+        base_statement = select(User).order_by(User.id).order_by(None)
+
+        with caplog.at_level("WARNING"):
+            await paginate_query(
+                base_statement=base_statement,
+                session=populated_db,
+                page=1,
+                page_size=3,
+                serialiser_func=lambda u: UserPublic.from_user(u[0])
+            )
+
+        assert "has no ORDER BY" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_pagination_order_by_no_warning(self, populated_db, caplog):
+        """Test no warning when the query is ordered"""
+        base_statement = select(User).order_by(User.id)
+
+        with caplog.at_level("WARNING"):
+            await paginate_query(
+                base_statement=base_statement,
+                session=populated_db,
+                page=1,
+                page_size=3,
+                serialiser_func=lambda u: UserPublic.from_user(u[0])
+            )
+
+        assert "has no ORDER BY" not in caplog.text
 
     @pytest.mark.asyncio
     async def test_pagination_empty_results(self, populated_db):
@@ -416,10 +477,111 @@ class TestEdgeCases:
 
         assert "Database connection failed" in str(exc_info.value)
 
-    def test_pagination_details_with_zero_page_size(self):
-        """Test behavior with zero page size"""
-        with pytest.raises(ZeroDivisionError):
-            get_pagination_details(total_items=10, page=1, page_size=0)
+    @pytest.mark.asyncio
+    async def test_paginate_query_with_zero_page_size(self, populated_db):
+        """Test paginate_query rejects zero page size with an HTTP error"""
+        with pytest.raises(HTTPException) as exc_info:
+            await paginate_query(
+                base_statement=select(User).order_by(User.id),
+                session=populated_db,
+                page=1,
+                page_size=0,
+                serialiser_func=lambda u: UserPublic.from_user(u[0])
+            )
+
+        assert exc_info.value.status_code == 422
+
+
+async def asgi_get(app: FastAPI, path: str, query: str) -> tuple[int, Any]:
+    """Send a GET request straight to an ASGI app and return status and body."""
+    messages: list[MutableMapping[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: MutableMapping[str, Any]) -> None:
+        messages.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "root_path": "",
+        "query_string": query.encode(),
+        "headers": [],
+        "server": ("testserver", 80),
+        "client": ("testclient", 50000),
+    }
+    await app(scope, receive, send)
+
+    status_code = messages[0]["status"]
+    body = b"".join(m.get("body", b"") for m in messages[1:])
+    return status_code, json.loads(body)
+
+
+@pytest.fixture
+def query_alias_app() -> FastAPI:
+    """App with an endpoint using the PageIndexQuery/PageSizeQuery aliases"""
+    app = FastAPI()
+
+    @app.get("/items")
+    async def list_items(
+        page_index: PageIndexQuery,
+        page_size: PageSizeQuery,
+    ) -> dict[str, int]:
+        return {"page_index": page_index, "page_size": page_size}
+
+    return app
+
+
+class TestQueryAliases:
+    """Test the PageIndexQuery and PageSizeQuery annotated aliases"""
+
+    def test_openapi_parameters(self, query_alias_app):
+        """Test both aliases are documented as required integer query params"""
+        params = {
+            p["name"]: p
+            for p in query_alias_app.openapi()["paths"]["/items"]["get"]["parameters"]
+        }
+
+        assert params["page_index"]["in"] == "query"
+        assert params["page_index"]["required"]
+        assert params["page_index"]["schema"]["type"] == "integer"
+        assert params["page_index"]["description"] == (
+            "Page index of data to retrieve. 1-indexed."
+        )
+
+        assert params["page_size"]["in"] == "query"
+        assert params["page_size"]["required"]
+        assert params["page_size"]["schema"]["type"] == "integer"
+        assert params["page_size"]["description"] == "Size of pages to fetch."
+
+    @pytest.mark.asyncio
+    async def test_values_parsed_as_ints(self, query_alias_app):
+        """Test query string values are parsed into ints"""
+        status_code, body = await asgi_get(
+            query_alias_app, "/items", "page_index=2&page_size=25"
+        )
+
+        assert status_code == 200
+        assert body == {"page_index": 2, "page_size": 25}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("query", [
+        "page_size=10",
+        "page_index=1",
+        "page_index=abc&page_size=10",
+        "page_index=1&page_size=1.5",
+    ])
+    async def test_missing_or_invalid_values_rejected(self, query_alias_app, query):
+        """Test missing or non-integer values give a validation error"""
+        status_code, _ = await asgi_get(query_alias_app, "/items", query)
+
+        assert status_code == 422
 
 
 # Integration test

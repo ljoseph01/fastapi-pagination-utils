@@ -1,8 +1,8 @@
 # fastapi-pagination
 
-A lightweight pagination utility for [FastAPI](https://fastapi.tiangolo.com/) + [SQLModel](https://sqlmodel.tiangolo.com/) projects using async SQLAlchemy sessions.
+A lightweight pagination utility for [FastAPI](https://fastapi.tiangolo.com/) projects using async [SQLAlchemy](https://www.sqlalchemy.org/) sessions. [SQLModel](https://sqlmodel.tiangolo.com/) queries work too, since SQLModel's `select()` builds a SQLAlchemy `Select`.
 
-> **Scope note:** This library is intentionally narrow. It's built for async SQLModel queries and isn't designed to be a general-purpose solution.
+> **Scope note:** This library is intentionally narrow. It's built for async SQLAlchemy queries and isn't designed to be a general-purpose solution.
 
 ## Features
 
@@ -14,14 +14,26 @@ A lightweight pagination utility for [FastAPI](https://fastapi.tiangolo.com/) + 
 ## Requirements
 
 - Python 3.12+ (uses PEP 695 generic syntax)
-- FastAPI, SQLModel, SQLAlchemy (async)
+- FastAPI 0.116.2+ with Starlette 0.48+
+- Pydantic 2
+- SQLAlchemy 2.0.19+ with asyncio support, below 2.1
+
+Newer Pythons need newer releases of some dependencies. These are declared in `pyproject.toml` and resolved automatically:
+
+| Python | Pydantic | SQLAlchemy |
+|--------|----------|------------|
+| 3.12   | 2.0+     | 2.0.19+    |
+| 3.13   | 2.8+     | 2.0.31+    |
+| 3.14   | 2.12+    | 2.0.31+    |
+
+SQLAlchemy 2.1 isn't supported yet: it changes `Select`'s type parameters, so `paginate_query` calls stop type-checking.
 
 ## Usage
 
 ### 1. Define your query
 
 ```python
-from sqlmodel import select
+from sqlalchemy import select
 from .models import Book
 
 statement = select(Book).order_by(Book.title)
@@ -82,7 +94,7 @@ async def paginate_query(
 ) -> PaginatedResults
 ```
 
-Executes the query with `LIMIT`/`OFFSET` applied and returns a `PaginatedResults` object. Raises `HTTP 404` if the requested page is out of range.
+Executes the query with `LIMIT`/`OFFSET` applied and returns a `PaginatedResults` object. Raises `HTTP 404` if the requested page is out of range, and `HTTP 422` if `page_size` is not positive.
 
 ### `PaginatedResults[T]`
 
