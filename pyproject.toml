@@ -1,6 +1,6 @@
 [project]
 name = "fastapi-pagination-utils"
-version = "0.3.0"
+version = "0.3.1"
 description = "Pagination utilities for fastapi and async sqlalchemy with postgresql based database."
 readme = "README.md"
 requires-python = ">=3.12"
