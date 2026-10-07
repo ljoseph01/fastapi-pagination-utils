@@ -1,7 +1,7 @@
 import logging
 import traceback
 from collections.abc import Callable
-from typing import Annotated, NamedTuple, Any
+from typing import Annotated, Any, NamedTuple
 
 from fastapi import HTTPException, Query, status
 from pydantic import BaseModel
